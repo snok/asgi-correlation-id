@@ -7,7 +7,8 @@ from fastapi import Request, Response
 from httpx import ASGITransport, AsyncClient
 from starlette.testclient import TestClient
 
-from asgi_correlation_id.middleware import FAILED_VALIDATION_MESSAGE, is_valid_uuid4
+from asgi_correlation_id.context import correlation_id
+from asgi_correlation_id.middleware import FAILED_VALIDATION_MESSAGE, CorrelationIdMiddleware, is_valid_uuid4
 from tests.conftest import (
     TRANSFORMER_VALUE,
     default_app,
@@ -185,3 +186,29 @@ def test_is_valid_uuid4():
     # Invalid strings
     assert is_valid_uuid4('foo') is False
     assert is_valid_uuid4('9e6454c4-21d5-4e4a-a66a-b28f15576414-1') is False
+
+
+@pytest.mark.parametrize('fail', [False, True])
+async def test_restore_outer_correlation_id(fail):
+    outer_id = uuid4().hex
+
+    async def app(scope, receive, send):
+        assert correlation_id.get() != outer_id
+        if fail:
+            raise RuntimeError('test failure')
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b''})
+
+    transport = ASGITransport(app=CorrelationIdMiddleware(app))
+    token = correlation_id.set(outer_id)
+    try:
+        async with AsyncClient(transport=transport, base_url='http://test') as client:
+            if fail:
+                with pytest.raises(RuntimeError, match='test failure'):
+                    await client.get('/')
+            else:
+                response = await client.get('/')
+                assert response.headers['X-Request-ID'] != outer_id
+            assert correlation_id.get() == outer_id
+    finally:
+        correlation_id.reset(token)
