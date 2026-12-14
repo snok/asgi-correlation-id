@@ -87,9 +87,6 @@ class CorrelationIdMiddleware:
         if id_value != header_value and self.update_request_header is True:
             headers[self.header_name] = id_value
 
-        correlation_id.set(id_value)
-        self.sentry_extension(id_value)
-
         async def handle_outgoing_request(message: 'Message') -> None:
             if message['type'] == 'http.response.start' and (cid := correlation_id.get()):
                 headers = MutableHeaders(scope=message)
@@ -97,7 +94,12 @@ class CorrelationIdMiddleware:
 
             await send(message)
 
-        await self.app(scope, receive, handle_outgoing_request)
+        token = correlation_id.set(id_value)
+        try:
+            self.sentry_extension(id_value)
+            await self.app(scope, receive, handle_outgoing_request)
+        finally:
+            correlation_id.reset(token)
 
     def __post_init__(self) -> None:
         """
